@@ -1,0 +1,27 @@
+{% extends 'admin/master.html' %}
+<!---->
+{% block body %}
+
+<style>
+    {% include 'admin/gsheets/gsheets.css' %}
+</style>
+
+<script>
+    {% include 'admin/gsheets/gsheets.js' %}
+</script>
+
+<script>
+    document.addEventListener("DOMContentLoaded", () => mountApp(
+        {
+            "initialTimeSlotState": {{default_time_slots_state | tojson}},
+            "date": {{request.args.get('date') | tojson }},
+            "availableDates": {{available_dates | tojson}},
+            "nextDate": {{next_date | tojson}},
+            "canDelete": {{can_delete | tojson}},
+        }
+    ));
+</script>
+
+<div id="gsheets-admin"></div>
+
+{% endblock %}
