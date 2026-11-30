@@ -13,7 +13,7 @@ from flask import abort, current_app, flash, redirect, request, url_for
 from flask_admin import AdminIndexView, BaseView, expose
 from flask_login import current_user, login_required
 from gspread.cell import Cell
-from gspread.utils import PasteType, ValueInputOption
+from gspread.utils import ValueInputOption
 from gspread.worksheet import Worksheet
 
 from server.api import (
@@ -83,23 +83,26 @@ class SchedulesView(BaseView):
         # redirect to login page if user doesn't have access
         return redirect(url_for("login", next=request.url))
 
+    @staticmethod
+    def get_next_date() -> date:
+        return max(
+            max(get_available_dates_internal().keys()) + timedelta(days=1), date.today()
+        )
+
     @expose("/", methods=["GET", "POST"])
     @login_required
     def index(self):
         getData = True
         slots: dict[str, str | bool] = {}
 
+        next_date = self.get_next_date()
         date_param_str: str | None = request.args.get("date")
 
-        next_date = max(
-            max(get_available_dates_internal().keys()) + timedelta(days=1), date.today()
-        ).isoformat()
-        available_dates = get_available_dates()
         # Ensure we can only modify dates that exist or add the next date to the list
         if (
             date_param_str
-            and date_param_str not in available_dates
-            and date_param_str != next_date
+            and date_param_str not in get_available_dates()
+            and date_param_str != next_date.isoformat()
         ):
             abort(400, "Invalid date to edit/add")
 
@@ -144,6 +147,8 @@ class SchedulesView(BaseView):
                     flash(f"{date_param} añadido correctamente.", category="info")
                 except ValueError as e:
                     flash(f"No se pudo agregar {date_param}: {e}", category="error")
+                # Add 1 day to the next date, so it points to a new date
+                next_date = next_date + timedelta(days=1)
                 getData = False
             elif delete:
                 assert date_param
@@ -185,12 +190,13 @@ class SchedulesView(BaseView):
                 }
         assert slots
 
+        available_dates = get_available_dates()
         return self.render(
             "admin/gsheets/index.html",
             time_slots=[time_slot_to_str(t) for t in time_slots()],
             default_time_slots_state=slots,
             available_dates=available_dates,
-            next_date=next_date,
+            next_date=next_date.isoformat(),
             can_delete=available_dates
             and date_param_str
             and (

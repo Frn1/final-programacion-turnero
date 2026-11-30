@@ -1,4 +1,3 @@
-import os
 from datetime import date
 
 import gspread
@@ -9,11 +8,9 @@ from gspread.worksheet import Worksheet
 
 from server.extensions import (
     DATES_ROW,
-    SCHEDULE_TIME_SLOT_COUNT,
     cache,
     is_time_slot_open,
     lotus_serial_to_date,
-    schedule_index_to_time_slot,
     time_slot_to_str,
     time_slots,
 )

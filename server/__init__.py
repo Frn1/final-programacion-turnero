@@ -25,7 +25,7 @@ from wtforms.validators import DataRequired
 from server.admin import SchedulesView, SecureAdminIndexView
 from server.api import api_bp
 
-from .extensions import cache, login_manager
+from .extensions import cache, csrf, login_manager
 
 
 class LoginForm(FlaskForm):
@@ -63,9 +63,9 @@ def create_app(serve_frontend: bool = True) -> Flask:
         CACHE_TYPE="SimpleCache",
         CACHE_DEFAULT_TIMEOUT=300,
         BOOTSTRAP_BOOTSWATCH_THEME="cerulean",
-        SCHEDULE_SPREADSHEET_ID="1mYoVGR_8IF-p0pKZJ-R5CnN0l6Qd0wtYsBUWuYb8cvU",
-        SCHEDULE_WORKSHEET_NAME="Reservas IIDX",
+        SCHEDULE_WORKSHEET_NAME="Reservas",
         # TODO: remove these!!!
+        SCHEDULE_SPREADSHEET_ID="1R8h8MMmScmaM_TStfjbgKG62WkQp8aTOzZX2GDEH92w",
         SECRET_KEY="0198356b3e172a6d5ef929754abd246bd0793095b01f2194",
         ADMIN_PASSWORD="123test",
     )
@@ -74,6 +74,8 @@ def create_app(serve_frontend: bool = True) -> Flask:
     cache.init_app(app)
 
     login_manager.init_app(app)
+
+    csrf.init_app(app)
 
     app.register_blueprint(api_bp)
 

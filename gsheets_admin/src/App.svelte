@@ -13,6 +13,7 @@
         availableDates: string[];
         nextDate: string;
         canDelete: boolean;
+        csrf: string;
     }
 
     let {
@@ -21,6 +22,7 @@
         availableDates,
         nextDate,
         canDelete,
+        csrf,
     }: Props = $props();
 
     let dateExists = $derived(date && availableDates.indexOf(date) != -1);
@@ -83,6 +85,7 @@
 </div>
 
 <form method="POST">
+    <input type="hidden" name="csrf_token" value="{csrf}"/>
     <div
         class="modal fade"
         id="deleteOldDatesModal"
@@ -140,6 +143,7 @@
 
 {#if date}
     <form id="form" method="POST">
+        <input type="hidden" name="csrf_token" value="{csrf}"/>
         <div
             class="modal fade"
             id="deleteModal"
