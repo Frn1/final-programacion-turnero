@@ -5,11 +5,12 @@
 # Removing days
 # ALSO: invalidate/clear cache after operations
 
+import typing
 from datetime import date, time, timedelta
 from typing import ClassVar
 
 import gspread
-from flask import abort, current_app, flash, redirect, request, url_for
+from flask import abort, flash, redirect, request, url_for
 from flask_admin import AdminIndexView, BaseView, expose
 from flask_login import current_user, login_required
 from gspread.cell import Cell
@@ -17,22 +18,25 @@ from gspread.utils import ValueInputOption
 from gspread.worksheet import Worksheet
 
 from server.api import (
-    get_available_dates,
-    get_available_dates_internal,
-    get_schedule,
-    get_slots_internal,
+    get_available_dates_and_indexes_uncached,
+    get_available_dates_uncached,
+    get_schedule_unformatted_internal,
+    get_worksheet,
 )
 from server.extensions import (
     DATES_ROW,
     SCHEDULE_TIME_SLOT_COUNT,
     TIMES_COLUMN,
-    cache,
+    dates_to_str,
     parse_time_slot,
     schedule_index_to_time_slot,
     time_slot_to_schedule_index,
     time_slot_to_str,
     time_slots,
 )
+
+if typing.TYPE_CHECKING:
+    from _typeshed import Viewable
 
 
 class SecureAdminIndexView(AdminIndexView):
@@ -84,9 +88,11 @@ class SchedulesView(BaseView):
         return redirect(url_for("login", next=request.url))
 
     @staticmethod
-    def get_next_date() -> date:
+    def get_next_date(available_dates: "Viewable[date] | None" = None) -> date:
         return max(
-            max(get_available_dates_internal().keys()) + timedelta(days=1), date.today()
+            max(available_dates or get_available_dates_and_indexes_uncached().keys())
+            + timedelta(days=1),
+            date.today(),
         )
 
     @expose("/", methods=["GET", "POST"])
@@ -95,13 +101,15 @@ class SchedulesView(BaseView):
         getData = True
         slots: dict[str, str | bool] = {}
 
-        next_date = self.get_next_date()
+        available_dates = get_available_dates_and_indexes_uncached()
+        next_date = self.get_next_date(available_dates.keys())
         date_param_str: str | None = request.args.get("date")
+        available_dates_str = list(dates_to_str(available_dates))
 
         # Ensure we can only modify dates that exist or add the next date to the list
         if (
             date_param_str
-            and date_param_str not in get_available_dates()
+            and date_param_str not in available_dates_str
             and date_param_str != next_date.isoformat()
         ):
             abort(400, "Invalid date to edit/add")
@@ -161,7 +169,10 @@ class SchedulesView(BaseView):
             elif deleteOldDates:
                 try:
                     dates_deleted = self.remove_past_dates()
-                    flash(f"Fechas ya pasadas borradas correctamente. Borradas: {dates_deleted}.", category="info")
+                    flash(
+                        f"Fechas ya pasadas borradas correctamente. Borradas: {dates_deleted}.",
+                        category="info",
+                    )
                 except ValueError as e:
                     flash(
                         f"No se pudo borrar las fechas pasadas: {e}", category="error"
@@ -176,7 +187,9 @@ class SchedulesView(BaseView):
                         value
                     )
                     for i, value in enumerate(
-                        get_slots_internal(date_param_str or date.today().isoformat())
+                        get_schedule_unformatted_internal(
+                            date_param_str or date.today().isoformat(), cached=False
+                        )
                     )
                     if i < SCHEDULE_TIME_SLOT_COUNT
                 }
@@ -190,48 +203,32 @@ class SchedulesView(BaseView):
                 }
         assert slots
 
-        available_dates = get_available_dates()
         return self.render(
             "admin/gsheets/index.html",
             time_slots=[time_slot_to_str(t) for t in time_slots()],
             default_time_slots_state=slots,
-            available_dates=available_dates,
+            available_dates=available_dates_str,
             next_date=next_date.isoformat(),
             can_delete=available_dates
             and date_param_str
             and (
                 date.fromisoformat(date_param_str) < date.today()
-                or available_dates[-1] == date_param_str
+                or available_dates_str[-1] == date_param_str
             ),
         )
 
-    def __get_worksheet(self) -> gspread.Worksheet:
-        if not self._schedule_worksheet:
-            if not self._schedule_spreadsheet:
-                spreadsheet_id: str | None = current_app.config.get(
-                    "SCHEDULE_SPREADSHEET_ID"
-                )
-                if not spreadsheet_id:
-                    raise ValueError(
-                        "Missing config parameter: SCHEDULE_SPREADSHEET_ID"
-                    )
-                self._schedule_spreadsheet = self.__sheets_client.open_by_key(
-                    spreadsheet_id
-                )
-            worksheet_name: str | None = current_app.config.get(
-                "SCHEDULE_WORKSHEET_NAME"
-            )
-            if not worksheet_name:
-                raise ValueError("Missing config parameter: SCHEDULE_WORKSHEET_NAME")
-            self._schedule_worksheet = self._schedule_spreadsheet.worksheet(
-                worksheet_name
+    def __ensure_worksheet(self) -> Worksheet:
+        """Gets the schedule worksheet if we dont have it stored"""
+        if not self._schedule_worksheet or not self._schedule_spreadsheet:
+            (self._schedule_spreadsheet, self._schedule_worksheet) = get_worksheet(
+                self.__sheets_client
             )
 
         return self._schedule_worksheet
 
     def add_next_date(self, new_date: date, new_schedule: dict[time, str]) -> None:
-        worksheet = self.__get_worksheet()
-        available_dates = get_available_dates_internal()
+        worksheet = self.__ensure_worksheet()
+        available_dates = get_available_dates_and_indexes_uncached()
         if new_date in available_dates:
             raise ValueError("Date already exists")
         # len should return the next index in the list, and we offset it for google sheets
@@ -249,8 +246,6 @@ class SchedulesView(BaseView):
         )
         worksheet.update_cell(DATES_ROW, new_col_index, new_date.isoformat())
         self.__update_schedule_internal(worksheet, new_col_index, new_schedule)
-
-        cache.delete_cached(get_available_dates_internal)
 
     @staticmethod
     def __find_insert_index(list: list[date], new: date) -> int:
@@ -288,16 +283,15 @@ class SchedulesView(BaseView):
         new_value:
             True for available, False for not available. Otherwise it iwll set it to whatever string you give it."""
 
-        worksheet = self.__get_worksheet()
+        worksheet = self.__ensure_worksheet()
 
-        available_dates = get_available_dates_internal()
+        available_dates = get_available_dates_and_indexes_uncached()
         col_index = available_dates.get(date)
 
         if not col_index:
             raise ValueError("Date does not exist")
 
         self.__update_schedule_internal(worksheet, col_index, new_schedule)
-        cache.delete_memoized(get_schedule, date.isoformat())
 
     @staticmethod
     def __update_schedule_internal(
@@ -318,7 +312,7 @@ class SchedulesView(BaseView):
         new_value:
             True for available, False for not available. Otherwise it iwll set it to whatever string you give it."""
 
-        worksheet = self.__get_worksheet()
+        worksheet = self.__ensure_worksheet()
 
         if isinstance(t, int):
             row_index = t
@@ -327,7 +321,7 @@ class SchedulesView(BaseView):
         row_index += 1  # Everything in gsheets is 1-indexed
         row_index += DATES_ROW  # Offset by the dates row to start in the right place
 
-        available_dates = get_available_dates_internal()
+        available_dates = get_available_dates_and_indexes_uncached()
         col_index = available_dates.get(date)
         if not col_index:
             raise ValueError("Date does not exist")
@@ -340,22 +334,21 @@ class SchedulesView(BaseView):
 
         worksheet.update_cell(row_index, col_index, new_text)
 
-        cache.delete_memoized(get_schedule, date.isoformat())
-
     def remove_past_dates(self) -> int:
         """Removes dates already passed, but ensures there's always one day left"""
-        available_dates = get_available_dates_internal()
+        available_dates = get_available_dates_and_indexes_uncached()
         today = date.today()
         dates_deleted = 0
         for i, date_to_check in enumerate(available_dates):
             # Delete old dates, but ensure one date is still left
-            if date_to_check < today and i != len(available_dates) -1:
+            if date_to_check < today and i != len(available_dates) - 1:
                 self.remove_date(date_to_check)
                 dates_deleted += 1
         return dates_deleted
 
     def remove_date(self, date: date) -> None:
-        worksheet = self.__get_worksheet()
-        col_index = get_available_dates().index(date.isoformat()) + TIMES_COLUMN + 1
+        worksheet = self.__ensure_worksheet()
+        col_index = (
+            get_available_dates_uncached().index(date.isoformat()) + TIMES_COLUMN + 1
+        )
         worksheet.delete_columns(col_index)
-        cache.delete_cached(get_available_dates_internal)

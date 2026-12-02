@@ -1,10 +1,14 @@
-from collections.abc import Generator
+import typing
+from collections.abc import Generator, Iterator
 from datetime import UTC, date, datetime, time, timedelta
 from math import floor
 
 from flask_caching import Cache
 from flask_login import LoginManager
 from flask_wtf import CSRFProtect
+
+if typing.TYPE_CHECKING:
+    from _typeshed import Viewable
 
 cache = Cache()
 
@@ -72,3 +76,8 @@ def lotus_serial_to_date(serial_number: float) -> date:
     # Add the serial number as days
     result_datetime = base_date + timedelta(days=serial_number)
     return result_datetime.date()
+
+
+def dates_to_str(dates: "Viewable[date]") -> Iterator[str]:
+    for k in dates:
+        yield k.isoformat()
